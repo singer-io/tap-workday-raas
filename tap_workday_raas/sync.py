@@ -1,34 +1,95 @@
+import hashlib
+import itertools
+import json
 import time
 import backoff
 import requests
 import singer
 from singer import metadata, utils
-from urllib3.exceptions import ProtocolError
 from .transform import WorkdayTransformer as Transformer
 from .client import stream_report
+from .exceptions import WorkdayRaasReportChangedError
 from .schema_utils import infer_schema_from_value
 
 LOGGER = singer.get_logger()
 
-_MAX_SYNC_ATTEMPTS = 5
-_RETRYABLE_SYNC_ERRORS = (
+_MAX_ATTEMPTS = 5
+_RETRYABLE_STATUS_CODES = (429, 502, 503, 504)
+_RETRYABLE_ERRORS = (
     requests.exceptions.ChunkedEncodingError,
     requests.exceptions.ConnectionError,
     requests.exceptions.Timeout,
-    ProtocolError,
-    ConnectionResetError,
 )
 
 
-def _log_resync(details):
+class _SentRecords:
+    """Count and running sha256 of the records already written for one report."""
+
+    def __init__(self):
+        self.count = 0
+        self._sha = hashlib.sha256()
+
+    def add(self, record):
+        self._sha.update(json.dumps(record, sort_keys=True, default=str).encode("utf-8"))
+        self._sha.update(b"\n")
+        self.count += 1
+
+    def digest(self):
+        return self._sha.digest()
+
+
+def _is_permanent(exc):
+    if isinstance(exc, requests.exceptions.HTTPError):
+        return exc.response is None or exc.response.status_code not in _RETRYABLE_STATUS_CODES
+    return not isinstance(exc, _RETRYABLE_ERRORS)
+
+
+def _log_retry(details):
+    report_url, _, sent, _ = details["args"]
     LOGGER.warning(
-        "Report sync interrupted (%s). Re-syncing the full report under a new "
-        "version in %.1f s (attempt %d of %d).",
-        details.get("exception"),
+        'Report "%s" failed after %d rows (%s). Retrying in %.0f s, attempt %d of %d.',
+        report_url,
+        sent.count,
+        details["exception"],
         details["wait"],
         details["tries"] + 1,
-        _MAX_SYNC_ATTEMPTS,
+        _MAX_ATTEMPTS,
     )
+
+
+def _skip_sent_records(records, sent, report_url):
+    replayed = _SentRecords()
+    for record in itertools.islice(records, sent.count):
+        replayed.add(record)
+    if replayed.count != sent.count or replayed.digest() != sent.digest():
+        raise WorkdayRaasReportChangedError(
+            f'Report "{report_url}" changed between attempts: its first {sent.count} rows no longer '
+            "match the rows already sent, so the sync cannot resume without duplicating or losing rows."
+        )
+    LOGGER.info('Resuming report "%s" after the %d rows already sent.', report_url, sent.count)
+
+
+@backoff.on_exception(
+    backoff.expo,
+    requests.exceptions.RequestException,
+    giveup=_is_permanent,
+    max_tries=_MAX_ATTEMPTS,
+    factor=5,
+    jitter=None,
+    on_backoff=_log_retry,
+)
+def _write_report(report_url, auth_client, sent, write_record):
+    """Stream the report and pass every record after the ones already sent to write_record.
+
+    A retry requests the whole report again. Rows sent by an earlier attempt cannot be
+    taken back downstream, so they are skipped, and only when they come back identical.
+    """
+    records = stream_report(report_url, auth_client)
+    if sent.count:
+        _skip_sent_records(records, sent, report_url)
+    for record in records:
+        sent.add(record)
+        write_record(record)
 
 
 def sync_report(report, stream, auth_client):
@@ -36,49 +97,22 @@ def sync_report(report, stream, auth_client):
 
     LOGGER.info('Syncing report "%s".', report_url)
 
+    stream_version = int(time.time() * 1000)
+    extraction_time = utils.now().isoformat()
+
     schema = stream.schema.to_dict()
     if "properties" not in schema:
         schema["properties"] = {}
+    schema_properties = schema["properties"]
     mdata = metadata.to_map(stream.metadata)
     key_properties = metadata.get(mdata, (), "table-key-properties") or []
 
-    record_count = _sync_report_version(report_url, stream, auth_client, schema, mdata, key_properties, [])
-
-    if record_count == 0:
-        LOGGER.info('Report "%s" returned 0 rows. Completing successfully with empty result set.', report_url)
-
-    return record_count
-
-
-@backoff.on_exception(
-    backoff.expo,
-    _RETRYABLE_SYNC_ERRORS,
-    max_tries=_MAX_SYNC_ATTEMPTS,
-    factor=2,
-    on_backoff=_log_resync,
-)
-def _sync_report_version(report_url, stream, auth_client, schema, mdata, key_properties, used_versions):
-    """Sync the full report under a newly activated version.
-
-    A dropped connection cannot be resumed mid-report, so each retry re-runs
-    the whole report under a new version, exactly like a fresh sync. Records
-    already emitted by the interrupted attempt belong to the superseded
-    version and are discarded downstream when the new version is activated.
-    """
-    record_count = 0
-
-    stream_version = int(time.time() * 1000)
-    if used_versions and stream_version <= used_versions[-1]:
-        stream_version = used_versions[-1] + 1
-    used_versions.append(stream_version)
-    extraction_time = utils.now().isoformat()
-
-    schema_properties = schema["properties"]
-
     singer.write_version(stream.tap_stream_id, stream_version)
 
+    sent = _SentRecords()
     with Transformer() as transformer:
-        for record in stream_report(report_url, auth_client):
+
+        def write_record(record):
             # Detect columns in the record that are not yet in the schema
             new_columns = set(record.keys()) - set(schema_properties.keys())
             if new_columns:
@@ -104,6 +138,10 @@ def _sync_report_version(report_url, stream, auth_client, schema, mdata, key_pro
             to_write["_sdc_extracted_at"] = extraction_time
             record_message = singer.RecordMessage(stream.tap_stream_id, to_write, version=stream_version)
             singer.write_message(record_message)
-            record_count += 1
 
-    return record_count
+        _write_report(report_url, auth_client, sent, write_record)
+
+    if sent.count == 0:
+        LOGGER.info('Report "%s" returned 0 rows. Completing successfully with empty result set.', report_url)
+
+    return sent.count

@@ -13,6 +13,9 @@ LOGGER = singer.get_logger()
 
 _AUTH_FAILURE_CODES = (401, 403)
 _EXPIRY_BUFFER_SECS = 60  # refresh proactively 60 s before actual expiry
+# Workday builds the whole report before it sends the first byte, which takes
+# minutes for large reports, so the read timeout only catches a stalled socket.
+_REPORT_TIMEOUT_SECS = (30, 1800)
 
 
 class _WorkdayTokenAuthClientBase:
@@ -390,6 +393,7 @@ def stream_report(report_url, auth_client):
             corrected_url,
             headers=auth_client._auth_headers(),
             stream=True,
+            timeout=_REPORT_TIMEOUT_SECS,
         )
 
     resp = _open_stream()

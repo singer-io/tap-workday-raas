@@ -1,7 +1,8 @@
 # Changelog
 
 ## 2.1.2
-  * Fixes syncs failing with `Connection broken: IncompleteRead` when the connection drops mid-report. An interrupted report is now re-synced in full under a new activated version, with exponential backoff (up to 5 attempts), so records from the interrupted attempt are superseded rather than duplicated.
+  * Fixes syncs failing with `Connection broken: IncompleteRead` when the connection drops mid-report. The report is requested again, up to 5 attempts with waits of 5 to 40 s, and the rows already sent are skipped only if they come back identical. If the report changed in between, the sync fails as before instead of sending duplicate rows.
+  * Also retries HTTP 429, 502, 503 and 504, and a stalled connection: report requests now have a 30 s connect and 30 min read timeout.
 
 ## 2.1.1
   * Fixes connection creation failing with `Unsupported Workday XSD datatype` errors by resolving XSD types generically from the report's schema instead of a fixed type list.
