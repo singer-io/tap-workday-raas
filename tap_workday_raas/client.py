@@ -13,9 +13,9 @@ LOGGER = singer.get_logger()
 
 _AUTH_FAILURE_CODES = (401, 403)
 _EXPIRY_BUFFER_SECS = 60  # refresh proactively 60 s before actual expiry
-# Workday builds the whole report before it sends the first byte, which takes
-# minutes for large reports, so the read timeout only catches a stalled socket.
-_REPORT_TIMEOUT_SECS = (30, 1800)
+# A read timeout can interrupt a valid report while Workday is still
+# generating it, forcing each retry to repeat the same work.
+_REPORT_TIMEOUT_SECS = (30, None)
 
 
 class _WorkdayTokenAuthClientBase:

@@ -8,7 +8,6 @@ import time
 import requests
 
 from tap_workday_raas.client import (
-    _REPORT_TIMEOUT_SECS,
     WorkdayBasicAuthClient,
     WorkdayOAuthClient,
     stream_report,
@@ -515,6 +514,7 @@ class _ChunkedReportServer(socketserver.ThreadingTCPServer):
         self.body = body
         self.drop_after_chunks = drop_after_chunks
         self.requests_served = 0
+        self.response_delay = 0
 
 
 class _ChunkedReportHandler(socketserver.StreamRequestHandler):
@@ -525,6 +525,7 @@ class _ChunkedReportHandler(socketserver.StreamRequestHandler):
         server = self.server
         server.requests_served += 1
         drop = server.requests_served == 1
+        threading.Event().wait(server.response_delay)
         self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                          b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
         body = server.body
@@ -565,15 +566,41 @@ class TestSyncReportResumeOverHttp(unittest.TestCase):
         ids = [c[0][1]["id"] for c in mock_singer.RecordMessage.call_args_list]
         self.assertEqual(ids, [str(i) for i in range(2000)])
 
+    def test_slow_first_response_is_not_retried(self, mock_singer, sleep):
+        self.server.drop_after_chunks = None
+        self.server.response_delay = 0.1
+        request_get = requests.get
+
+        def get_with_short_read_timeout(*args, **kwargs):
+            connect_timeout, read_timeout = kwargs["timeout"]
+            # Finite limits are shortened so a regression fails without a long wait.
+            if read_timeout is not None:
+                kwargs["timeout"] = (connect_timeout, 0.01)
+            return request_get(*args, **kwargs)
+
+        stream = _make_stream("test", {"type": "object", "properties": {
+            "id": {"type": ["string", "null"]}, "amount": {"type": ["number", "null"]}}})
+        auth_client = WorkdayBasicAuthClient({"username": "user", "password": "secret"})
+
+        with patch("tap_workday_raas.client.requests.get", side_effect=get_with_short_read_timeout):
+            count = sync_report({"report_url": self.url}, stream, auth_client)
+
+        self.assertEqual(self.server.requests_served, 1)
+        self.assertEqual(count, 2000)
+        ids = [c[0][1]["id"] for c in mock_singer.RecordMessage.call_args_list]
+        self.assertEqual(ids, [str(i) for i in range(2000)])
+        mock_singer.write_version.assert_called_once()
+        sleep.assert_not_called()
+
 
 class TestReportRequestTimeout(unittest.TestCase):
 
     @patch("tap_workday_raas.client.requests.get")
-    def test_report_request_has_timeout(self, mock_get):
+    def test_report_request_limits_connect_but_not_read(self, mock_get):
         mock_get.return_value.status_code = 200
         mock_get.return_value.ok = True
         mock_get.return_value.iter_content.return_value = iter([b'{"Report_Entry": []}'])
 
         list(stream_report("http://fake", WorkdayBasicAuthClient({"username": "user", "password": "secret"})))
 
-        self.assertEqual(mock_get.call_args[1]["timeout"], _REPORT_TIMEOUT_SECS)
+        self.assertEqual(mock_get.call_args[1]["timeout"], (30, None))
