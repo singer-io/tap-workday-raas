@@ -1,19 +1,101 @@
+import hashlib
+import itertools
+import json
 import time
+import backoff
+import requests
 import singer
 from singer import metadata, utils
 from .transform import WorkdayTransformer as Transformer
 from .client import stream_report
+from .exceptions import WorkdayRaasReportChangedError
 from .schema_utils import infer_schema_from_value
 
 LOGGER = singer.get_logger()
+
+_MAX_ATTEMPTS = 5
+_RETRYABLE_STATUS_CODES = (429, 502, 503, 504)
+_RETRYABLE_ERRORS = (
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+)
+
+
+class _SentRecords:
+    """Count and running sha256 of the records already written for one report."""
+
+    def __init__(self):
+        self.count = 0
+        self._sha = hashlib.sha256()
+
+    def add(self, record):
+        self._sha.update(json.dumps(record, sort_keys=True, default=str).encode("utf-8"))
+        self._sha.update(b"\n")
+        self.count += 1
+
+    def digest(self):
+        return self._sha.digest()
+
+
+def _is_permanent(exc):
+    if isinstance(exc, requests.exceptions.HTTPError):
+        return exc.response is None or exc.response.status_code not in _RETRYABLE_STATUS_CODES
+    return not isinstance(exc, _RETRYABLE_ERRORS)
+
+
+def _log_retry(details):
+    report_url, _, sent, _ = details["args"]
+    LOGGER.warning(
+        'Report "%s" failed after %d rows (%s). Retrying in %.0f s, attempt %d of %d.',
+        report_url,
+        sent.count,
+        details["exception"],
+        details["wait"],
+        details["tries"] + 1,
+        _MAX_ATTEMPTS,
+    )
+
+
+def _skip_sent_records(records, sent, report_url):
+    replayed = _SentRecords()
+    for record in itertools.islice(records, sent.count):
+        replayed.add(record)
+    if replayed.count != sent.count or replayed.digest() != sent.digest():
+        raise WorkdayRaasReportChangedError(
+            f'Report "{report_url}" changed between attempts: its first {sent.count} rows no longer '
+            "match the rows already sent, so the sync cannot resume without duplicating or losing rows."
+        )
+    LOGGER.info('Resuming report "%s" after the %d rows already sent.', report_url, sent.count)
+
+
+@backoff.on_exception(
+    backoff.expo,
+    requests.exceptions.RequestException,
+    giveup=_is_permanent,
+    max_tries=_MAX_ATTEMPTS,
+    factor=5,
+    jitter=None,
+    on_backoff=_log_retry,
+)
+def _write_report(report_url, auth_client, sent, write_record):
+    """Stream the report and pass every record after the ones already sent to write_record.
+
+    A retry requests the whole report again. Rows sent by an earlier attempt cannot be
+    taken back downstream, so they are skipped, and only when they come back identical.
+    """
+    records = stream_report(report_url, auth_client)
+    if sent.count:
+        _skip_sent_records(records, sent, report_url)
+    for record in records:
+        sent.add(record)
+        write_record(record)
 
 
 def sync_report(report, stream, auth_client):
     report_url = report["report_url"]
 
     LOGGER.info('Syncing report "%s".', report_url)
-
-    record_count = 0
 
     stream_version = int(time.time() * 1000)
     extraction_time = utils.now().isoformat()
@@ -27,8 +109,10 @@ def sync_report(report, stream, auth_client):
 
     singer.write_version(stream.tap_stream_id, stream_version)
 
+    sent = _SentRecords()
     with Transformer() as transformer:
-        for record in stream_report(report_url, auth_client):
+
+        def write_record(record):
             # Detect columns in the record that are not yet in the schema
             new_columns = set(record.keys()) - set(schema_properties.keys())
             if new_columns:
@@ -54,9 +138,10 @@ def sync_report(report, stream, auth_client):
             to_write["_sdc_extracted_at"] = extraction_time
             record_message = singer.RecordMessage(stream.tap_stream_id, to_write, version=stream_version)
             singer.write_message(record_message)
-            record_count += 1
 
-    if record_count == 0:
+        _write_report(report_url, auth_client, sent, write_record)
+
+    if sent.count == 0:
         LOGGER.info('Report "%s" returned 0 rows. Completing successfully with empty result set.', report_url)
 
-    return record_count
+    return sent.count

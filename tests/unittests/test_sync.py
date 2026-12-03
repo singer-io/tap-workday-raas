@@ -1,8 +1,18 @@
+import json
+import socketserver
+import threading
 import unittest
 from unittest.mock import patch, MagicMock
 import time
 
-from tap_workday_raas.client import WorkdayOAuthClient
+import requests
+
+from tap_workday_raas.client import (
+    WorkdayBasicAuthClient,
+    WorkdayOAuthClient,
+    stream_report,
+)
+from tap_workday_raas.exceptions import WorkdayRaasReportChangedError
 from tap_workday_raas.sync import sync_report
 from tap_workday_raas.schema_utils import infer_schema_from_value
 
@@ -351,3 +361,246 @@ class TestSyncReportSchemaEvolution(unittest.TestCase):
             emitted_schema["properties"]["new_null"],
             {"type": ["string", "null"]}
         )
+
+
+# ---------------------------------------------------------------------------
+# Tests for sync_report – resuming a report after a dropped connection
+# ---------------------------------------------------------------------------
+
+def _drop():
+    return requests.exceptions.ChunkedEncodingError(
+        "Connection broken: IncompleteRead(505 bytes read, 7 more expected)"
+    )
+
+
+def _failing_report(records, exc=None):
+    """Yield records, then fail the way a dropped report download does."""
+    yield from records
+    raise exc or _drop()
+
+
+def _http_error(status_code):
+    response = requests.Response()
+    response.status_code = status_code
+    return requests.exceptions.HTTPError("{} error".format(status_code), response=response)
+
+
+def _rows(n):
+    return [{"id": str(i)} for i in range(n)]
+
+
+@patch("time.sleep")
+@patch("tap_workday_raas.sync.singer")
+@patch("tap_workday_raas.sync.stream_report")
+class TestSyncReportResume(unittest.TestCase):
+
+    def _sync(self):
+        stream = _make_stream("test", {"type": "object", "properties": {"id": {"type": ["string", "null"]}}})
+        return sync_report({"report_url": "http://fake", "report_name": "test_report"}, stream,
+                           _make_auth_client())
+
+    @staticmethod
+    def _written_ids(mock_singer):
+        return [c[0][1]["id"] for c in mock_singer.RecordMessage.call_args_list]
+
+    def test_identical_replay_resumes_without_duplicates(self, mock_stream_report, mock_singer, _sleep):
+        rows = _rows(5)
+        mock_stream_report.side_effect = [_failing_report(rows[:2]), iter(rows)]
+
+        count = self._sync()
+
+        self.assertEqual(count, 5)
+        self.assertEqual(self._written_ids(mock_singer), ["0", "1", "2", "3", "4"])
+        mock_singer.write_version.assert_called_once()
+        version = mock_singer.write_version.call_args[0][1]
+        self.assertEqual({c[1]["version"] for c in mock_singer.RecordMessage.call_args_list}, {version})
+
+    def test_changed_replay_raises_without_sending_more_rows(self, mock_stream_report, mock_singer, _sleep):
+        rows = _rows(5)
+        changed = [{"id": "0"}, {"id": "1", "status": "edited"}] + rows[2:]
+        mock_stream_report.side_effect = [_failing_report(rows[:2]), iter(changed)]
+
+        with self.assertRaises(WorkdayRaasReportChangedError):
+            self._sync()
+
+        self.assertEqual(self._written_ids(mock_singer), ["0", "1"])
+
+    def test_shorter_replay_raises(self, mock_stream_report, mock_singer, _sleep):
+        rows = _rows(5)
+        mock_stream_report.side_effect = [_failing_report(rows[:3]), iter(rows[:2])]
+
+        with self.assertRaises(WorkdayRaasReportChangedError):
+            self._sync()
+
+        self.assertEqual(self._written_ids(mock_singer), ["0", "1", "2"])
+
+    def test_failure_before_first_row_is_retried(self, mock_stream_report, mock_singer, _sleep):
+        rows = _rows(3)
+        mock_stream_report.side_effect = [
+            _failing_report([], requests.exceptions.ConnectionError("Connection refused")),
+            iter(rows),
+        ]
+
+        self.assertEqual(self._sync(), 3)
+        self.assertEqual(self._written_ids(mock_singer), ["0", "1", "2"])
+
+    def test_second_drop_after_resume_still_sends_each_row_once(self, mock_stream_report, mock_singer, _sleep):
+        rows = _rows(6)
+        mock_stream_report.side_effect = [
+            _failing_report(rows[:2]),
+            _failing_report(rows[:4]),
+            iter(rows),
+        ]
+
+        self.assertEqual(self._sync(), 6)
+        self.assertEqual(self._written_ids(mock_singer), [str(i) for i in range(6)])
+
+    def test_drop_during_replay_is_retried(self, mock_stream_report, mock_singer, _sleep):
+        rows = _rows(5)
+        mock_stream_report.side_effect = [
+            _failing_report(rows[:3]),
+            _failing_report(rows[:1]),
+            iter(rows),
+        ]
+
+        self.assertEqual(self._sync(), 5)
+        self.assertEqual(self._written_ids(mock_singer), [str(i) for i in range(5)])
+
+    def test_rate_limit_and_gateway_errors_are_retried(self, mock_stream_report, mock_singer, _sleep):
+        for status_code in (429, 502, 503, 504):
+            with self.subTest(status_code=status_code):
+                mock_singer.reset_mock()
+                mock_stream_report.reset_mock()
+                mock_stream_report.side_effect = [
+                    _failing_report([], _http_error(status_code)),
+                    iter(_rows(2)),
+                ]
+
+                self.assertEqual(self._sync(), 2)
+                self.assertEqual(mock_stream_report.call_count, 2)
+
+    def test_other_http_errors_are_not_retried(self, mock_stream_report, mock_singer, _sleep):
+        errors = [_http_error(400), _http_error(404), _http_error(500),
+                  requests.exceptions.HTTPError("500 Server Error")]
+        for error in errors:
+            with self.subTest(error=str(error)):
+                mock_stream_report.reset_mock()
+                mock_stream_report.side_effect = [_failing_report([], error), iter(_rows(2))]
+
+                with self.assertRaises(requests.exceptions.HTTPError):
+                    self._sync()
+                self.assertEqual(mock_stream_report.call_count, 1)
+
+    def test_retries_exhausted_raises_after_five_attempts(self, mock_stream_report, mock_singer, sleep):
+        mock_stream_report.side_effect = lambda *a, **kw: _failing_report(_rows(1))
+
+        with self.assertRaises(requests.exceptions.ChunkedEncodingError):
+            self._sync()
+
+        self.assertEqual(mock_stream_report.call_count, 5)
+        self.assertEqual(self._written_ids(mock_singer), ["0"])
+        mock_singer.write_version.assert_called_once()
+        self.assertEqual([c[0][0] for c in sleep.call_args_list], [5, 10, 20, 40])
+
+
+class _ChunkedReportServer(socketserver.ThreadingTCPServer):
+    """Serves one JSON body with chunked encoding; the first response breaks mid-chunk."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, body, drop_after_chunks):
+        super().__init__(("127.0.0.1", 0), _ChunkedReportHandler)
+        self.body = body
+        self.drop_after_chunks = drop_after_chunks
+        self.requests_served = 0
+        self.response_delay = 0
+
+
+class _ChunkedReportHandler(socketserver.StreamRequestHandler):
+
+    def handle(self):
+        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+            pass
+        server = self.server
+        server.requests_served += 1
+        drop = server.requests_served == 1
+        threading.Event().wait(server.response_delay)
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                         b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
+        body = server.body
+        for n, start in enumerate(range(0, len(body), 512)):
+            chunk = body[start:start + 512]
+            if drop and n == server.drop_after_chunks:
+                # Promise 512 bytes, deliver 505, hang up: the error seen in production
+                self.wfile.write(b"200\r\n" + chunk[:505])
+                return
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+        self.wfile.write(b"0\r\n\r\n")
+
+
+@patch("time.sleep")
+@patch("tap_workday_raas.sync.singer")
+class TestSyncReportResumeOverHttp(unittest.TestCase):
+    """Real requests, urllib3 and ijson against a local server that drops the connection."""
+
+    def setUp(self):
+        rows = [{"id": str(i), "amount": i * 1.5} for i in range(2000)]
+        self.server = _ChunkedReportServer(json.dumps({"Report_Entry": rows}).encode(), drop_after_chunks=40)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = "http://127.0.0.1:{}/report".format(self.server.server_address[1])
+
+    def test_dropped_connection_resumes_without_duplicates(self, mock_singer, _sleep):
+        stream = _make_stream("test", {"type": "object", "properties": {
+            "id": {"type": ["string", "null"]}, "amount": {"type": ["number", "null"]}}})
+        auth_client = WorkdayBasicAuthClient({"username": "user", "password": "secret"})
+
+        with self.assertLogs(level="WARNING") as logs:
+            count = sync_report({"report_url": self.url}, stream, auth_client)
+
+        self.assertIn("IncompleteRead(505 bytes read, 7 more expected)", "\n".join(logs.output))
+        self.assertEqual(self.server.requests_served, 2)
+        self.assertEqual(count, 2000)
+        ids = [c[0][1]["id"] for c in mock_singer.RecordMessage.call_args_list]
+        self.assertEqual(ids, [str(i) for i in range(2000)])
+
+    def test_slow_first_response_is_not_retried(self, mock_singer, sleep):
+        self.server.drop_after_chunks = None
+        self.server.response_delay = 0.1
+        request_get = requests.get
+
+        def get_with_short_read_timeout(*args, **kwargs):
+            connect_timeout, read_timeout = kwargs["timeout"]
+            # Finite limits are shortened so a regression fails without a long wait.
+            if read_timeout is not None:
+                kwargs["timeout"] = (connect_timeout, 0.01)
+            return request_get(*args, **kwargs)
+
+        stream = _make_stream("test", {"type": "object", "properties": {
+            "id": {"type": ["string", "null"]}, "amount": {"type": ["number", "null"]}}})
+        auth_client = WorkdayBasicAuthClient({"username": "user", "password": "secret"})
+
+        with patch("tap_workday_raas.client.requests.get", side_effect=get_with_short_read_timeout):
+            count = sync_report({"report_url": self.url}, stream, auth_client)
+
+        self.assertEqual(self.server.requests_served, 1)
+        self.assertEqual(count, 2000)
+        ids = [c[0][1]["id"] for c in mock_singer.RecordMessage.call_args_list]
+        self.assertEqual(ids, [str(i) for i in range(2000)])
+        mock_singer.write_version.assert_called_once()
+        sleep.assert_not_called()
+
+
+class TestReportRequestTimeout(unittest.TestCase):
+
+    @patch("tap_workday_raas.client.requests.get")
+    def test_report_request_limits_connect_but_not_read(self, mock_get):
+        mock_get.return_value.status_code = 200
+        mock_get.return_value.ok = True
+        mock_get.return_value.iter_content.return_value = iter([b'{"Report_Entry": []}'])
+
+        list(stream_report("http://fake", WorkdayBasicAuthClient({"username": "user", "password": "secret"})))
+
+        self.assertEqual(mock_get.call_args[1]["timeout"], (30, None))
