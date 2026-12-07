@@ -87,9 +87,13 @@ class _ProxyHandler(BaseHTTPRequestHandler):
         headers = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "accept", "user-agent")}
         return requests.get(UPSTREAM + self.path, headers=headers, timeout=(30, None))
 
+    def _safe_header_value(self, value, default="application/octet-stream"):
+        sanitized = (value or default).replace("\r", "").replace("\n", "").replace("\x00", "").strip()
+        return sanitized or default
+
     def _send_whole(self, status, body, content_type):
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Type", self._safe_header_value(content_type))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
