@@ -407,7 +407,7 @@ class TestRefreshTokenRotation(unittest.TestCase):
 class TestBearerTokenUsedInStreamReport(unittest.TestCase):
     """stream_report sends Authorization: Bearer <access_token>."""
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_bearer_token_present_in_request(self, mock_get):
         body = json.dumps({"Report_Entry": [{"col": "val"}]}).encode()
         mock_get.return_value = _make_ok_streaming_response(body)
@@ -415,7 +415,7 @@ class TestBearerTokenUsedInStreamReport(unittest.TestCase):
         headers = mock_get.call_args[1].get("headers", {})
         self.assertEqual(headers.get("Authorization"), "Bearer test-access-token")
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_no_basic_auth_used(self, mock_get):
         body = json.dumps({"Report_Entry": []}).encode()
         mock_get.return_value = _make_ok_streaming_response(body)
@@ -431,7 +431,7 @@ class TestExpiredAccessTokenRetry(unittest.TestCase):
     """When the RaaS endpoint returns 401/403 the tap refreshes and retries once."""
 
     @patch("tap_workday_raas.client.requests.post")
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_401_triggers_refresh_and_retry(self, mock_get, mock_post):
         auth_fail = MagicMock()
         auth_fail.ok = False
@@ -457,7 +457,7 @@ class TestExpiredAccessTokenRetry(unittest.TestCase):
         self.assertEqual(len(records), 1)
 
     @patch("tap_workday_raas.client.requests.post")
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_403_triggers_refresh_and_retry(self, mock_get, mock_post):
         auth_fail = MagicMock()
         auth_fail.ok = False
@@ -472,7 +472,7 @@ class TestExpiredAccessTokenRetry(unittest.TestCase):
         self.assertEqual(mock_get.call_count, 2)
 
     @patch("tap_workday_raas.client.requests.post")
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_does_not_retry_indefinitely(self, mock_get, mock_post):
         """After one retry, if auth still fails the error propagates."""
         auth_fail = MagicMock()
@@ -492,7 +492,7 @@ class TestExpiredAccessTokenRetry(unittest.TestCase):
         self.assertEqual(mock_get.call_count, 2)
 
     @patch("tap_workday_raas.client.requests.post")
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_200_does_not_trigger_refresh(self, mock_get, mock_post):
         body = json.dumps({"Report_Entry": [{"x": 1}]}).encode()
         mock_get.return_value = _make_ok_streaming_response(body)
@@ -811,7 +811,7 @@ class TestValidateAuthConfig(unittest.TestCase):
 class TestStreamReportBasicAuth(unittest.TestCase):
     """stream_report sends Basic auth header when using WorkdayBasicAuthClient."""
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_basic_auth_header_in_report_request(self, mock_get):
         body = json.dumps({"Report_Entry": [{"col": "val"}]}).encode()
         mock_get.return_value = _make_ok_streaming_response(body)
@@ -820,7 +820,7 @@ class TestStreamReportBasicAuth(unittest.TestCase):
         headers = mock_get.call_args[1].get("headers", {})
         self.assertTrue(headers.get("Authorization", "").startswith("Basic "))
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_no_bearer_in_basic_auth_report_request(self, mock_get):
         body = json.dumps({"Report_Entry": []}).encode()
         mock_get.return_value = _make_ok_streaming_response(body)

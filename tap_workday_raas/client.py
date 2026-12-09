@@ -1,8 +1,10 @@
 import base64
 import json
+import socket
 import time
 import jwt
 import requests
+from requests.adapters import HTTPAdapter
 import ijson.backends.yajl2_c as ijson
 import ijson as ijson_core
 import singer
@@ -16,6 +18,13 @@ _EXPIRY_BUFFER_SECS = 60  # refresh proactively 60 s before actual expiry
 # A read timeout can interrupt a valid report while Workday is still
 # generating it, forcing each retry to repeat the same work.
 _REPORT_TIMEOUT_SECS = (30, None)
+# Workday sends nothing until the whole report is built. Keepalive probes stop
+# a load balancer or NAT on the path from dropping the silent connection (AWS
+# drops flows idle for 350 s without notice), and fail a dead connection after
+# 60 + 5 x 30 s instead of waiting forever.
+_KEEPALIVE_IDLE_SECS = 60
+_KEEPALIVE_INTERVAL_SECS = 30
+_KEEPALIVE_PROBES = 5
 
 
 class _WorkdayTokenAuthClientBase:
@@ -366,6 +375,32 @@ def create_auth_client(config, config_path=None):
     )
 
 
+def _keepalive_socket_options():
+    # TCP_KEEPIDLE is named TCP_KEEPALIVE on macOS
+    idle_option = getattr(socket, "TCP_KEEPIDLE", None) or socket.TCP_KEEPALIVE
+    return [
+        # socket_options replaces urllib3's default TCP_NODELAY, so it is kept here
+        (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1),
+        (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+        (socket.IPPROTO_TCP, idle_option, _KEEPALIVE_IDLE_SECS),
+        (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, _KEEPALIVE_INTERVAL_SECS),
+        (socket.IPPROTO_TCP, socket.TCP_KEEPCNT, _KEEPALIVE_PROBES),
+    ]
+
+
+class _KeepAliveAdapter(HTTPAdapter):
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["socket_options"] = _keepalive_socket_options()
+        super().init_poolmanager(*args, **kwargs)
+
+
+def _keepalive_session():
+    session = requests.Session()
+    for prefix in ("https://", "http://"):
+        session.mount(prefix, _KeepAliveAdapter())
+    return session
+
+
 def stream_report(report_url, auth_client):
     # Force the format query param to be set to format=json
 
@@ -389,12 +424,14 @@ def stream_report(report_url, auth_client):
     # any response body is consumed so that we can safely retry with a
     # refreshed token without risking a partially-consumed stream.
     def _open_stream():
-        return requests.get(
-            corrected_url,
-            headers=auth_client._auth_headers(),
-            stream=True,
-            timeout=_REPORT_TIMEOUT_SECS,
-        )
+        # As in requests.get, closing the session leaves the streamed response open.
+        with _keepalive_session() as session:
+            return session.get(
+                corrected_url,
+                headers=auth_client._auth_headers(),
+                stream=True,
+                timeout=_REPORT_TIMEOUT_SECS,
+            )
 
     resp = _open_stream()
     if resp.status_code in _AUTH_FAILURE_CODES:

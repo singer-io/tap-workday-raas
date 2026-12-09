@@ -133,7 +133,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
     Workday API returns a JSON response with no Report_Entry key
     (the standard zero-row response is a JSON object without that key)."""
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_empty_json_object_no_report_entry_key(self, mock_get):
         """Workday returns an empty JSON object → 0 records, no exception."""
         body = json.dumps({}).encode("utf-8")
@@ -147,7 +147,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
         records = list(stream_report("http://fake?format=json", _make_auth_client()))
         self.assertEqual(records, [])
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_report_entry_present_but_empty_array(self, mock_get):
         """Workday returns {"Report_Entry": []} → 0 records."""
         body = json.dumps({"Report_Entry": []}).encode("utf-8")
@@ -161,7 +161,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
         records = list(stream_report("http://fake", _make_auth_client()))
         self.assertEqual(records, [])
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_report_entry_key_present_sets_found_key(self, mock_get):
         """When the response contains Report_Entry, the found_key check
         passes (no warning logged). We verify by checking that the warning
@@ -186,7 +186,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
             mock_logger.warning.assert_not_called()
 
     @patch("tap_workday_raas.client.LOGGER")
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_empty_report_logs_warning(self, mock_get, mock_logger):
         """When Report_Entry is missing, a warning is logged (not an error)."""
         body = json.dumps({}).encode("utf-8")
@@ -208,7 +208,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
         self.assertIn("Report_Entry", full_message)
         self.assertIn("0 rows", full_message)
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_non_json_object_response_raises_exception(self, mock_get):
         """When the response is not a valid JSON object (e.g. a bare
         string or array), an exception should be raised."""
@@ -224,7 +224,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
             list(stream_report("http://fake", _make_auth_client()))
         self.assertIn("Report_Entry", str(ctx.exception))
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_json_object_without_report_entry_warns_not_raises(self, mock_get):
         """When the response is a valid JSON object but has different keys
         (no Report_Entry), treat as zero-row — warn, do not raise."""
@@ -240,7 +240,7 @@ class TestStreamReportZeroRows(unittest.TestCase):
         records = list(stream_report("http://fake", _make_auth_client()))
         self.assertEqual(records, [])
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_report_entry_key_split_across_chunks(self, mock_get):
         """When the Report_Entry key is split across chunk boundaries,
         the parser-based key detection should still find it (no false
