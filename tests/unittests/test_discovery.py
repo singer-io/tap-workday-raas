@@ -771,6 +771,27 @@ class TestEnrichSchemaFromData(unittest.TestCase):
         mock_stream.assert_not_called()
         self.assertEqual(result["properties"], original_props)
 
+    @patch("tap_workday_raas.discover.stream_report")
+    def test_read_timeout_during_enrichment_is_handled_gracefully(self, mock_stream):
+        """A ReadTimeout during enrichment logs a warning and returns the original schema."""
+        mock_stream.side_effect = requests.exceptions.ReadTimeout("timed out")
+        schema = self._base_schema()
+        original_props = dict(schema["properties"])
+        result = discover.enrich_schema_from_data(schema, "http://fake", _make_auth_client())
+
+        self.assertEqual(result["properties"], original_props)
+
+    @patch("tap_workday_raas.discover.stream_report")
+    def test_enrichment_timeout_is_passed_to_stream_report(self, mock_stream):
+        """enrich_schema_from_data passes the finite enrichment timeout to stream_report."""
+        from tap_workday_raas.client import _ENRICHMENT_TIMEOUT_SECS
+        mock_stream.return_value = iter([])
+        discover.enrich_schema_from_data(self._base_schema(), "http://fake", _make_auth_client())
+
+        mock_stream.assert_called_once()
+        _, kwargs = mock_stream.call_args
+        self.assertEqual(kwargs.get("timeout"), _ENRICHMENT_TIMEOUT_SECS)
+
 
 class TestDiscoverStreamsEnrichment(unittest.TestCase):
     """Test discover_streams always enriches schema from data."""

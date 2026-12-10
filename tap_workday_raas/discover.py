@@ -6,7 +6,7 @@ import requests
 
 from singer import metadata
 
-from tap_workday_raas.client import download_xsd, stream_report
+from tap_workday_raas.client import download_xsd, stream_report, _ENRICHMENT_TIMEOUT_SECS
 from tap_workday_raas.schema_utils import infer_schema_from_value
 
 LOGGER = singer.get_logger()
@@ -190,7 +190,7 @@ def enrich_schema_from_data(schema, report_url, auth_client, sample_size=100):
 
     try:
         all_columns = {}  # column_name -> first non-None sample value
-        for i, record in enumerate(stream_report(report_url, auth_client)):
+        for i, record in enumerate(stream_report(report_url, auth_client, timeout=_ENRICHMENT_TIMEOUT_SECS)):
             for key, value in record.items():
                 if key not in all_columns or all_columns[key] is None:
                     all_columns[key] = value
@@ -210,6 +210,11 @@ def enrich_schema_from_data(schema, report_url, auth_client, sample_size=100):
         # HTTP errors (e.g. 403, 500) are fatal for this report – re-raise so
         # discover_streams can catch them per-report and surface a clear message.
         raise
+    except requests.exceptions.Timeout:
+        LOGGER.warning(
+            "Timed out waiting for report data during schema enrichment. "
+            "Continuing with schema from XSD only."
+        )
     except Exception as e:
         LOGGER.warning(
             "Could not enrich schema from data sampling: %s. "

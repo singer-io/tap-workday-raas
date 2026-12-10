@@ -17,6 +17,10 @@ _EXPIRY_BUFFER_SECS = 60  # refresh proactively 60 s before actual expiry
 # generating it, forcing each retry to repeat the same work.
 _REPORT_TIMEOUT_SECS = (30, None)
 
+# For schema enrichment (sampling up to 100 rows), a finite read timeout
+# prevents hanging indefinitely if Workday stops streaming mid-response.
+_ENRICHMENT_TIMEOUT_SECS = (30, 120)
+
 
 class _WorkdayTokenAuthClientBase:
     """Shared OAuth 2.0 access-token lifecycle for grant types that exchange
@@ -366,7 +370,7 @@ def create_auth_client(config, config_path=None):
     )
 
 
-def stream_report(report_url, auth_client):
+def stream_report(report_url, auth_client, timeout=_REPORT_TIMEOUT_SECS):
     # Force the format query param to be set to format=json
 
     # Split query params off
@@ -393,7 +397,7 @@ def stream_report(report_url, auth_client):
             corrected_url,
             headers=auth_client._auth_headers(),
             stream=True,
-            timeout=_REPORT_TIMEOUT_SECS,
+            timeout=timeout,
         )
 
     resp = _open_stream()
