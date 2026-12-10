@@ -276,7 +276,7 @@ class TestJWTBearerContextManager(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestJWTBearerUsedInRequests(unittest.TestCase):
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_bearer_token_present_in_stream_report(self, mock_get):
         body = b'{"Report_Entry": [{"col": "val"}]}'
         mock_get.return_value = _make_ok_streaming_response(body)
@@ -285,7 +285,7 @@ class TestJWTBearerUsedInRequests(unittest.TestCase):
         self.assertEqual(headers.get("Authorization"), "Bearer test-access-token")
 
     @patch("tap_workday_raas.client.requests.post")
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_401_triggers_refresh_and_retry(self, mock_get, mock_post):
         auth_fail = MagicMock()
         auth_fail.ok = False

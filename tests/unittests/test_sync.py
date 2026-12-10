@@ -1,4 +1,5 @@
 import json
+import socket
 import socketserver
 import threading
 import unittest
@@ -6,10 +7,13 @@ from unittest.mock import patch, MagicMock
 import time
 
 import requests
+from urllib3.util import connection as urllib3_connection
 
 from tap_workday_raas.client import (
     WorkdayBasicAuthClient,
     WorkdayOAuthClient,
+    _KeepAliveAdapter,
+    _keepalive_session,
     stream_report,
 )
 from tap_workday_raas.exceptions import WorkdayRaasReportChangedError
@@ -569,20 +573,21 @@ class TestSyncReportResumeOverHttp(unittest.TestCase):
     def test_slow_first_response_is_not_retried(self, mock_singer, sleep):
         self.server.drop_after_chunks = None
         self.server.response_delay = 0.1
-        request_get = requests.get
+        session_get = requests.Session.get
 
-        def get_with_short_read_timeout(*args, **kwargs):
+        def get_with_short_read_timeout(session, *args, **kwargs):
             connect_timeout, read_timeout = kwargs["timeout"]
             # Finite limits are shortened so a regression fails without a long wait.
             if read_timeout is not None:
                 kwargs["timeout"] = (connect_timeout, 0.01)
-            return request_get(*args, **kwargs)
+            return session_get(session, *args, **kwargs)
 
         stream = _make_stream("test", {"type": "object", "properties": {
             "id": {"type": ["string", "null"]}, "amount": {"type": ["number", "null"]}}})
         auth_client = WorkdayBasicAuthClient({"username": "user", "password": "secret"})
 
-        with patch("tap_workday_raas.client.requests.get", side_effect=get_with_short_read_timeout):
+        with patch("tap_workday_raas.client.requests.Session.get", autospec=True,
+                   side_effect=get_with_short_read_timeout):
             count = sync_report({"report_url": self.url}, stream, auth_client)
 
         self.assertEqual(self.server.requests_served, 1)
@@ -595,7 +600,7 @@ class TestSyncReportResumeOverHttp(unittest.TestCase):
 
 class TestReportRequestTimeout(unittest.TestCase):
 
-    @patch("tap_workday_raas.client.requests.get")
+    @patch("tap_workday_raas.client.requests.Session.get")
     def test_report_request_limits_connect_but_not_read(self, mock_get):
         mock_get.return_value.status_code = 200
         mock_get.return_value.ok = True
@@ -604,3 +609,42 @@ class TestReportRequestTimeout(unittest.TestCase):
         list(stream_report("http://fake", WorkdayBasicAuthClient({"username": "user", "password": "secret"})))
 
         self.assertEqual(mock_get.call_args[1]["timeout"], (30, None))
+
+
+class TestReportKeepAlive(unittest.TestCase):
+    """Workday is silent while it builds a report; keepalive keeps that connection open."""
+
+    def test_report_connection_enables_keepalive(self):
+        server = _ChunkedReportServer(json.dumps({"Report_Entry": [{"id": "1"}]}).encode(), drop_after_chunks=None)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = "http://127.0.0.1:{}/report".format(server.server_address[1])
+        idle_option = getattr(socket, "TCP_KEEPIDLE", None) or socket.TCP_KEEPALIVE
+        create_connection = urllib3_connection.create_connection
+        seen = []
+
+        def create_and_inspect(*args, **kwargs):
+            sock = create_connection(*args, **kwargs)
+            seen.append({
+                "keepalive": bool(sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)),
+                "idle": sock.getsockopt(socket.IPPROTO_TCP, idle_option),
+                "interval": sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL),
+                "probes": sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT),
+                "nodelay": bool(sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY)),
+            })
+            return sock
+
+        with patch.object(urllib3_connection, "create_connection", side_effect=create_and_inspect):
+            records = list(stream_report(url, WorkdayBasicAuthClient({"username": "user", "password": "secret"})))
+
+        self.assertEqual(records, [{"id": "1"}])
+        self.assertEqual(seen, [{"keepalive": True, "idle": 60, "interval": 30, "probes": 5, "nodelay": True}])
+
+    def test_https_reports_use_the_keepalive_adapter(self):
+        session = _keepalive_session()
+        self.addCleanup(session.close)
+
+        adapter = session.get_adapter("https://services1.wd12.myworkday.com/ccx/service/customreport2/t/r")
+
+        self.assertIsInstance(adapter, _KeepAliveAdapter)

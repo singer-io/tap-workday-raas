@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.1.3
+  * Fixes discovery and syncs hanging until the job is stopped when Workday takes more than about 6 minutes to start sending a report. The report connection now sends TCP keepalive probes after 60 s of silence, so a load balancer or NAT gateway on the path does not drop it as idle. A connection that stops answering the probes fails after about 3.5 minutes instead of waiting forever. [#42](https://github.com/singer-io/tap-workday-raas/pull/42)
+
 ## 2.1.2
   * Fixes syncs failing with `Connection broken: IncompleteRead` when the connection drops mid-report. The report is requested again, up to 5 attempts with waits of 5 to 40 s, and the rows already sent are skipped only if they come back identical. If the report changed in between, the sync fails as before instead of sending duplicate rows.
   * Also retries HTTP 429, 502, 503 and 504, and connection attempts that fail or take longer than 30 s. Waiting for Workday to build and send the report has no time limit, as before. [#40](https://github.com/singer-io/tap-workday-raas/pull/40)
