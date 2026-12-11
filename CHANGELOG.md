@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.4
+  * Rebuild to pick up patched OS packages (libbrotli1)
+
 ## 1.0.3
   * Dependabot update [#15](https://github.com/singer-io/tap-workday-raas/pull/15)
 
