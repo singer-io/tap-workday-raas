@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.2.0
+  * Allow unknown nested fields in JSON records to be emitted from tap. This is to work around an [issue](https://qlik-dev.atlassian.net/browse/SAC-32816) with workday where their XSD does not match the JSON output of reports. [#47](https://github.com/singer-io/tap-workday-raas/pull/47)
+
 ## 2.1.3
   * Fixes discovery and syncs hanging until the job is stopped when Workday takes more than about 6 minutes to start sending a report. The report connection now sends TCP keepalive probes after 60 s of silence, so a load balancer or NAT gateway on the path does not drop it as idle. A connection that stops answering the probes fails after about 3.5 minutes instead of waiting forever. [#42](https://github.com/singer-io/tap-workday-raas/pull/42)
 
