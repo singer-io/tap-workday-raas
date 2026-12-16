@@ -27,9 +27,9 @@ class WorkdayTransformer(Transformer):
             object are passed through as-is instead of dropped. The XSD does not
             always match the RaaS JSON: Workday suffixes field names that repeat
             across groups (e.g. `File_Name1`), and those must not be silently
-            trimmed from nested objects: https://qlik-dev.atlassian.net/browse/SAC-32816
-            The record itself (empty path) keeps singer-python's behaviour, so
-            top-level keys not in the schema are still removed.
+            trimmed from nested objects. The record itself (empty path) keeps
+            singer-python's behaviour, so top-level keys not in the schema are
+            still removed.
         """
         if not path:
             return super()._transform_object(data, schema, path, pattern_properties)
