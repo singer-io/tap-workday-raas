@@ -92,6 +92,17 @@ def _write_report(report_url, auth_client, sent, write_record):
         write_record(record)
 
 
+def _is_emitted(mdata, prop):
+    """Mirror the Transformer's top-level filtering: only deselected or unsupported fields are dropped."""
+    breadcrumb = ("properties", prop)
+    if metadata.get(mdata, breadcrumb, "inclusion") == "automatic":
+        return True
+    return not (
+        metadata.get(mdata, breadcrumb, "selected") is False
+        or metadata.get(mdata, breadcrumb, "inclusion") == "unsupported"
+    )
+
+
 def sync_report(report, stream, auth_client):
     report_url = report["report_url"]
 
@@ -129,10 +140,10 @@ def sync_report(report, stream, auth_client):
 
             to_write = transformer.transform(record, schema, mdata)
 
-            # Ensure every schema property appears in the output record;
-            # columns missing from this particular record are emitted as null
+            # Selected columns missing from this particular record are emitted as null;
+            # deselected or unsupported ones stay absent
             for prop in schema_properties:
-                if prop not in to_write:
+                if prop not in to_write and _is_emitted(mdata, prop):
                     to_write[prop] = None
 
             to_write["_sdc_extracted_at"] = extraction_time
