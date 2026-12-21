@@ -877,6 +877,48 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
             "reports": json.dumps(reports),
         }
 
+    def test_http_error_logs_only_sanitized_diagnostic_headers(self):
+        config = self._config([{"report_url": "http://fake/r1", "report_name": "report_1"}])
+        for failing_step in ("download_xsd", "enrich_schema_from_data"):
+            with self.subTest(failing_step=failing_step):
+                response = requests.Response()
+                response.status_code = 406
+                response._content = b""
+                response.headers.update({
+                    "X-Request-ID": "request-123\r\nnext",
+                    "X-Correlation-ID": "x" * 300,
+                    "Retry-After": "30",
+                    "Set-Cookie": "secret-cookie",
+                    "Authorization": "secret-authorization",
+                })
+                with patch("tap_workday_raas.discover.download_xsd", return_value=xsd) as mock_xsd, \
+                     patch("tap_workday_raas.discover.enrich_schema_from_data") as mock_enrich, \
+                     patch("tap_workday_raas.discover.LOGGER.error") as mock_log:
+                    failing_mock = mock_xsd if failing_step == "download_xsd" else mock_enrich
+                    failing_mock.side_effect = requests.exceptions.HTTPError(response=response)
+                    with self.assertRaises(Exception) as ctx:
+                        discover.discover_streams(config, _make_auth_client())
+
+                message, *args = mock_log.call_args.args
+                logged = message % tuple(args)
+                self.assertIn("406", logged)
+                self.assertIn("'x-request-id': 'request-123  next'", logged)
+                self.assertIn("'retry-after': '30'", logged)
+                self.assertEqual(mock_log.call_args.args[-1]["x-correlation-id"], "x" * 256 + "... [truncated]")
+                self.assertNotIn("secret-cookie", logged)
+                self.assertNotIn("secret-authorization", logged)
+                self.assertNotIn("request-123\r\n", logged)
+                self.assertIn("406", str(ctx.exception))
+
+    def test_http_error_without_response_logs_empty_headers(self):
+        config = self._config([{"report_url": "http://fake/r1", "report_name": "report_1"}])
+        with patch("tap_workday_raas.discover.download_xsd",
+                   side_effect=requests.exceptions.HTTPError()), \
+             patch("tap_workday_raas.discover.LOGGER.error") as mock_log:
+            with self.assertRaises(Exception):
+                discover.discover_streams(config, _make_auth_client())
+        self.assertEqual(mock_log.call_args.args[-1], {})
+
     @patch("tap_workday_raas.discover.enrich_schema_from_data")
     @patch("tap_workday_raas.discover.download_xsd")
     def test_all_reports_succeed_returns_streams(self, mock_xsd, mock_enrich):

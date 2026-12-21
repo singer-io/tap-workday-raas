@@ -11,6 +11,11 @@ from tap_workday_raas.schema_utils import infer_schema_from_value
 
 LOGGER = singer.get_logger()
 
+_DIAGNOSTIC_RESPONSE_HEADERS = frozenset({
+    "content-type", "date", "retry-after", "traceparent",
+    "x-amzn-requestid", "x-correlation-id", "x-request-id",
+})
+
 
 def _sanitize_response_text(text, max_length=500):
     """Sanitize HTTP response text for safe logging and error aggregation."""
@@ -22,6 +27,19 @@ def _sanitize_response_text(text, max_length=500):
     if len(sanitized) > max_length:
         sanitized = sanitized[:max_length] + "... [truncated]"
     return sanitized
+
+
+def _diagnostic_response_headers(response):
+    if response is None:
+        return {}
+    return {
+        name.lower(): _sanitize_response_text(
+            "".join(char if char.isprintable() else " " for char in value),
+            max_length=256,
+        )
+        for name, value in response.headers.items()
+        if name.lower() in _DIAGNOSTIC_RESPONSE_HEADERS
+    }
 
 
 XSD_NAMESPACE = "http://www.w3.org/2001/XMLSchema"
@@ -251,8 +269,9 @@ def discover_streams(config, auth_client):
             response_text = _sanitize_response_text(e.response.text if e.response is not None else None)
             LOGGER.error(
                 'Failed to download XSD for report "%s" (url: %s). '
-                'HTTP status: %s. Server message: %s',
-                report_name, report_url, status_code, response_text or "(no response body)"
+                'HTTP status: %s. Server message: %s. Response headers: %s',
+                report_name, report_url, status_code, response_text or "(no response body)",
+                _diagnostic_response_headers(e.response),
             )
             failed_reports.append(
                 'Report "{name}" (url: {url}) - [schema download] HTTP {status}: {msg}'.format(
@@ -297,8 +316,9 @@ def discover_streams(config, auth_client):
             response_text = _sanitize_response_text(e.response.text if e.response is not None else None)
             LOGGER.error(
                 'Failed to fetch report data for "%s" (url: %s). '
-                'HTTP status: %s. Server message: %s',
-                report_name, report_url, status_code, response_text or "(no response body)"
+                'HTTP status: %s. Server message: %s. Response headers: %s',
+                report_name, report_url, status_code, response_text or "(no response body)",
+                _diagnostic_response_headers(e.response),
             )
             failed_reports.append(
                 'Report "{name}" (url: {url}) - [data fetch] HTTP {status}: {msg}'.format(
