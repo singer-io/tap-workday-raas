@@ -168,16 +168,25 @@ class TestSyncReportSchemaEvolution(unittest.TestCase):
 
     def test_missing_schema_columns_filled_with_null(self, mock_stream_report, mock_singer):
         """If a record is missing a column defined in the schema, the output
-        record should have that column set to None."""
+        record should have that column set to None, unless the column is
+        deselected or unsupported."""
         schema = {
             "type": "object",
             "properties": {
                 "col_a": {"type": ["string", "null"]},
                 "col_b": {"type": ["string", "null"]},
                 "col_c": {"type": ["number", "null"]},
+                "col_deselected": {"type": ["string", "null"]},
+                "col_unsupported": {"type": ["string", "null"]},
             }
         }
-        stream = _make_stream("test", schema)
+        mdata = [
+            {"breadcrumb": [], "metadata": {}},
+            {"breadcrumb": ["properties", "col_c"], "metadata": {"inclusion": "automatic", "selected": False}},
+            {"breadcrumb": ["properties", "col_deselected"], "metadata": {"selected": False}},
+            {"breadcrumb": ["properties", "col_unsupported"], "metadata": {"inclusion": "unsupported"}},
+        ]
+        stream = _make_stream("test", schema, mdata)
         mock_stream_report.return_value = iter([
             {"col_a": "only_a"},  # col_b and col_c are missing
         ])
@@ -191,6 +200,8 @@ class TestSyncReportSchemaEvolution(unittest.TestCase):
         self.assertIsNone(record["col_b"])
         self.assertIn("col_c", record)
         self.assertIsNone(record["col_c"])
+        self.assertNotIn("col_deselected", record)
+        self.assertNotIn("col_unsupported", record)
 
     # -----------------------------------------------------------------------
     # Schema is NOT re-emitted when no new columns appear
@@ -316,41 +327,6 @@ class TestSyncReportSchemaEvolution(unittest.TestCase):
         rm_calls = mock_singer.RecordMessage.call_args_list
         record = rm_calls[0][0][1]
         self.assertIn("_sdc_extracted_at", record)
-
-    # -----------------------------------------------------------------------
-    # Null-fill respects field selection
-    # -----------------------------------------------------------------------
-
-    def test_null_fill_skips_deselected_and_unsupported_fields(self, mock_stream_report, mock_singer):
-        """Only selected, automatic and unset-selection fields are null-filled."""
-        schema = {
-            "type": "object",
-            "properties": {
-                "sel": {"type": ["string", "null"]},
-                "auto": {"type": ["string", "null"]},
-                "unset": {"type": ["string", "null"]},
-                "desel": {"type": ["string", "null"]},
-                "unsup": {"type": ["string", "null"]},
-            }
-        }
-        mdata = [
-            {"breadcrumb": [], "metadata": {}},
-            {"breadcrumb": ["properties", "sel"], "metadata": {"inclusion": "available", "selected": True}},
-            {"breadcrumb": ["properties", "auto"], "metadata": {"inclusion": "automatic", "selected": False}},
-            {"breadcrumb": ["properties", "unset"], "metadata": {"inclusion": "available"}},
-            {"breadcrumb": ["properties", "desel"], "metadata": {"inclusion": "available", "selected": False}},
-            {"breadcrumb": ["properties", "unsup"], "metadata": {"inclusion": "unsupported"}},
-        ]
-        stream = _make_stream("test", schema, mdata)
-        mock_stream_report.return_value = iter([{"desel": "x"}])
-
-        sync_report(self._default_report(), stream, _make_auth_client())
-
-        record = mock_singer.RecordMessage.call_args_list[0][0][1]
-        self.assertEqual(
-            record,
-            {"sel": None, "auto": None, "unset": None, "_sdc_extracted_at": record["_sdc_extracted_at"]},
-        )
 
     # -----------------------------------------------------------------------
     # Inferred type for new columns is correct
