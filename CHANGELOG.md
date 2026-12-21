@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.2.1
+  * Logs sanitized, allowlisted response headers for HTTP errors during discovery to help diagnose report and schema request failures.
+
 ## 2.2.0
   * Allow unknown nested fields in JSON records to be emitted from tap. This is to work around an [issue](https://qlik-dev.atlassian.net/browse/SAC-32816) with workday where their XSD does not match the JSON output of reports. [#47](https://github.com/singer-io/tap-workday-raas/pull/47)
 
