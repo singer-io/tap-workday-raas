@@ -92,6 +92,17 @@ def _write_report(report_url, auth_client, sent, write_record):
         write_record(record)
 
 
+def _is_emitted(mdata, prop):
+    """Mirror the Transformer's top-level filtering: only deselected or unsupported fields are dropped."""
+    breadcrumb = ("properties", prop)
+    if metadata.get(mdata, breadcrumb, "inclusion") == "automatic":
+        return True
+    return not (
+        metadata.get(mdata, breadcrumb, "selected") is False
+        or metadata.get(mdata, breadcrumb, "inclusion") == "unsupported"
+    )
+
+
 def sync_report(report, stream, auth_client):
     report_url = report["report_url"]
 
@@ -109,6 +120,8 @@ def sync_report(report, stream, auth_client):
 
     singer.write_version(stream.tap_stream_id, stream_version)
 
+    emitted_props = {prop for prop in schema_properties if _is_emitted(mdata, prop)}
+
     sent = _SentRecords()
     with Transformer() as transformer:
 
@@ -119,6 +132,7 @@ def sync_report(report, stream, auth_client):
                 for col in new_columns:
                     inferred = infer_schema_from_value(record[col])
                     schema_properties[col] = inferred
+                    emitted_props.add(col)
                     LOGGER.info(
                         'Found new column "%s" in data not in schema. '
                         'Adding with inferred type: %s',
@@ -129,10 +143,10 @@ def sync_report(report, stream, auth_client):
 
             to_write = transformer.transform(record, schema, mdata)
 
-            # Ensure every schema property appears in the output record;
-            # columns missing from this particular record are emitted as null
+            # Selected columns missing from this particular record are emitted as null;
+            # deselected or unsupported ones stay absent
             for prop in schema_properties:
-                if prop not in to_write:
+                if prop in emitted_props and prop not in to_write:
                     to_write[prop] = None
 
             to_write["_sdc_extracted_at"] = extraction_time

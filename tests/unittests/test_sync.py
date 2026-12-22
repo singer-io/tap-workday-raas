@@ -168,16 +168,25 @@ class TestSyncReportSchemaEvolution(unittest.TestCase):
 
     def test_missing_schema_columns_filled_with_null(self, mock_stream_report, mock_singer):
         """If a record is missing a column defined in the schema, the output
-        record should have that column set to None."""
+        record should have that column set to None, unless the column is
+        deselected or unsupported."""
         schema = {
             "type": "object",
             "properties": {
                 "col_a": {"type": ["string", "null"]},
                 "col_b": {"type": ["string", "null"]},
                 "col_c": {"type": ["number", "null"]},
+                "col_deselected": {"type": ["string", "null"]},
+                "col_unsupported": {"type": ["string", "null"]},
             }
         }
-        stream = _make_stream("test", schema)
+        mdata = [
+            {"breadcrumb": [], "metadata": {}},
+            {"breadcrumb": ["properties", "col_c"], "metadata": {"inclusion": "automatic", "selected": False}},
+            {"breadcrumb": ["properties", "col_deselected"], "metadata": {"selected": False}},
+            {"breadcrumb": ["properties", "col_unsupported"], "metadata": {"inclusion": "unsupported"}},
+        ]
+        stream = _make_stream("test", schema, mdata)
         mock_stream_report.return_value = iter([
             {"col_a": "only_a"},  # col_b and col_c are missing
         ])
@@ -191,6 +200,8 @@ class TestSyncReportSchemaEvolution(unittest.TestCase):
         self.assertIsNone(record["col_b"])
         self.assertIn("col_c", record)
         self.assertIsNone(record["col_c"])
+        self.assertNotIn("col_deselected", record)
+        self.assertNotIn("col_unsupported", record)
 
     # -----------------------------------------------------------------------
     # Schema is NOT re-emitted when no new columns appear
