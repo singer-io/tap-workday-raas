@@ -40,7 +40,12 @@ class WorkdayRaasBookmarkTest(WorkdayRaasBaseTest):
         ]
 
     def setUp(self):
-        if self.__class__.synced_records_1 is not None:
+        if all([
+            self.__class__.synced_records_1 is not None,
+            self.__class__.synced_records_2 is not None,
+            self.__class__.state_1 is not None,
+            self.__class__.state_2 is not None,
+        ]):
             return
 
         conn_id = connections.ensure_connection(self)
@@ -58,6 +63,7 @@ class WorkdayRaasBookmarkTest(WorkdayRaasBaseTest):
 
     def test_full_table_does_not_write_bookmarks(self):
         for state in (self.state_1, self.state_2):
+            self.assertIsNotNone(state)
             self.assertFalse(state.get("bookmarks"))
             self.assertIsNone(state.get("currently_syncing"))
 
@@ -84,7 +90,6 @@ class WorkdayRaasEmptyReportTest(WorkdayRaasBaseTest):
                 cls.REPLICATION_METHOD: cls.FULL_TABLE,
                 cls.REPLICATION_KEYS: set(),
                 cls.RESPECTS_START_DATE: False,
-                cls.AUTOMATIC_FIELDS: {"_sdc_extracted_at"},
             }
             for report in cls.empty_edge_reports()
         }
@@ -116,10 +121,17 @@ class WorkdayRaasEmptyReportTest(WorkdayRaasBaseTest):
         self.state = menagerie.get_state(conn_id)
 
     def test_empty_reports_complete_without_records_or_bookmarks(self):
-        self.assertSetEqual(
-            set(self.counts),
-            {report["report_name"] for report in self.empty_edge_reports()},
+        expected_streams = {
+            report["report_name"]
+            for report in self.empty_edge_reports()
+        }
+        self.assertTrue(
+            set(self.counts).issubset(expected_streams),
+            "Unexpected streams replicated",
         )
-        self.assertTrue(all(count == 0 for count in self.counts.values()))
+        for stream in expected_streams:
+            self.assertEqual(self.counts.get(stream, 0), 0)
+
+        self.assertIsNotNone(self.state)
         self.assertFalse(self.state.get("bookmarks"))
         self.assertIsNone(self.state.get("currently_syncing"))

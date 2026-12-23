@@ -62,7 +62,6 @@ class WorkdayRaasBaseTest(BaseCase):
                 cls.REPLICATION_METHOD: cls.FULL_TABLE,
                 cls.REPLICATION_KEYS: set(),
                 cls.RESPECTS_START_DATE: False,
-                cls.AUTOMATIC_FIELDS: {"_sdc_extracted_at"},
             }
             for report in cls.integration_reports()
         }
@@ -125,13 +124,3 @@ class WorkdayRaasBaseTest(BaseCase):
             for report in load_edge_reports()
             if report.get("expected_empty")
         ]
-
-    def expected_automatic_fields(self, stream=None):
-        automatic_fields = {
-            name: metadata.get(self.AUTOMATIC_FIELDS, set())
-            for name, metadata in self.expected_metadata().items()
-        }
-        if stream:
-            return automatic_fields[stream]
-        return automatic_fields
-
