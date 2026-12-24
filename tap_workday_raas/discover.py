@@ -42,6 +42,41 @@ def _diagnostic_response_headers(response):
     }
 
 
+def _requested_url_from_http_error(error, fallback_url):
+    response = getattr(error, "response", None)
+    if response is not None:
+        response_url = getattr(response, "url", None)
+        if isinstance(response_url, str) and response_url:
+            return response_url
+        request = getattr(response, "request", None)
+        request_url = getattr(request, "url", None) if request is not None else None
+        if isinstance(request_url, str) and request_url:
+            return request_url
+    return fallback_url
+
+
+def _response_elapsed_seconds(response):
+    if response is None:
+        return None
+    elapsed = getattr(response, "elapsed", None)
+    if elapsed is None:
+        return None
+    try:
+        seconds = elapsed.total_seconds()
+    except Exception:
+        return None
+    try:
+        return float(seconds)
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_elapsed_seconds(seconds):
+    if seconds is None:
+        return "unknown"
+    return "{:.3f}".format(seconds)
+
+
 XSD_NAMESPACE = "http://www.w3.org/2001/XMLSchema"
 NS = {"xsd": XSD_NAMESPACE}
 _ELEMENT_TAG = "{%s}element" % XSD_NAMESPACE
@@ -267,18 +302,24 @@ def discover_streams(config, auth_client):
         except requests.exceptions.HTTPError as e:
             status_code = e.response.status_code if e.response is not None else "unknown"
             response_text = _sanitize_response_text(e.response.text if e.response is not None else None)
+            requested_url = _requested_url_from_http_error(e, report_url)
+            elapsed_s = _format_elapsed_seconds(_response_elapsed_seconds(e.response))
             LOGGER.error(
-                'Failed to download XSD for report "%s" (url: %s). '
-                'HTTP status: %s. Server message: %s. Response headers: %s',
-                report_name, report_url, status_code, response_text or "(no response body)",
+                'Failed to download XSD for report "%s" '
+                '(configured url: %s, requested url: %s). '
+                'HTTP status: %s. Time to response: %s s. '
+                'Server message: %s. Response headers: %s',
+                report_name, report_url, requested_url, status_code, elapsed_s,
+                response_text or "(no response body)",
                 _diagnostic_response_headers(e.response),
             )
             failed_reports.append(
-                'Report "{name}" (url: {url}) - [schema download] HTTP {status}: {msg}'.format(
+                'Report "{name}" (url: {url}) - [schema download] HTTP {status}: {msg} (response after {elapsed}s)'.format(
                     name=report_name,
-                    url=report_url,
+                    url=requested_url,
                     status=status_code,
                     msg=response_text or "(no response body)",
+                    elapsed=elapsed_s,
                 )
             )
             continue
@@ -314,18 +355,24 @@ def discover_streams(config, auth_client):
         except requests.exceptions.HTTPError as e:
             status_code = e.response.status_code if e.response is not None else "unknown"
             response_text = _sanitize_response_text(e.response.text if e.response is not None else None)
+            requested_url = _requested_url_from_http_error(e, report_url)
+            elapsed_s = _format_elapsed_seconds(_response_elapsed_seconds(e.response))
             LOGGER.error(
-                'Failed to fetch report data for "%s" (url: %s). '
-                'HTTP status: %s. Server message: %s. Response headers: %s',
-                report_name, report_url, status_code, response_text or "(no response body)",
+                'Failed to fetch report data for "%s" '
+                '(configured url: %s, requested url: %s). '
+                'HTTP status: %s. Time to response: %s s. '
+                'Server message: %s. Response headers: %s',
+                report_name, report_url, requested_url, status_code, elapsed_s,
+                response_text or "(no response body)",
                 _diagnostic_response_headers(e.response),
             )
             failed_reports.append(
-                'Report "{name}" (url: {url}) - [data fetch] HTTP {status}: {msg}'.format(
+                'Report "{name}" (url: {url}) - [data fetch] HTTP {status}: {msg} (response after {elapsed}s)'.format(
                     name=report_name,
-                    url=report_url,
+                    url=requested_url,
                     status=status_code,
                     msg=response_text or "(no response body)",
+                    elapsed=elapsed_s,
                 )
             )
             continue

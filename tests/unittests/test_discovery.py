@@ -1,5 +1,6 @@
 import time
 import unittest
+from datetime import timedelta
 from unittest.mock import patch, MagicMock
 from xml.etree import ElementTree
 import requests
@@ -918,6 +919,38 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
             with self.assertRaises(Exception):
                 discover.discover_streams(config, _make_auth_client())
         self.assertEqual(mock_log.call_args.args[-1], {})
+
+    def test_http_error_uses_requested_url_and_elapsed_time(self):
+        config = self._config([
+            {
+                "report_url": "http://fake/report?format=csv",
+                "report_name": "report_1",
+            }
+        ])
+
+        response = requests.Response()
+        response.status_code = 406
+        response._content = b""
+        response.url = "http://fake/report?format=json"
+        response.elapsed = timedelta(minutes=14, seconds=52)
+
+        with patch("tap_workday_raas.discover.download_xsd", return_value=xsd), \
+             patch(
+                 "tap_workday_raas.discover.enrich_schema_from_data",
+                 side_effect=requests.exceptions.HTTPError(response=response),
+             ), \
+             patch("tap_workday_raas.discover.LOGGER.error") as mock_log:
+            with self.assertRaises(Exception) as ctx:
+                discover.discover_streams(config, _make_auth_client())
+
+        logged_message = mock_log.call_args.args[0] % tuple(mock_log.call_args.args[1:])
+        self.assertIn("configured url: http://fake/report?format=csv", logged_message)
+        self.assertIn("requested url: http://fake/report?format=json", logged_message)
+        self.assertIn("Time to response: 892.000 s", logged_message)
+
+        error_msg = str(ctx.exception)
+        self.assertIn("http://fake/report?format=json", error_msg)
+        self.assertIn("response after 892.000s", error_msg)
 
     @patch("tap_workday_raas.discover.enrich_schema_from_data")
     @patch("tap_workday_raas.discover.download_xsd")
