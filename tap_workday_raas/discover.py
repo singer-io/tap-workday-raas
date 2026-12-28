@@ -74,7 +74,7 @@ def _response_elapsed_seconds(response):
 def _format_elapsed_seconds(seconds):
     if seconds is None:
         return "unknown"
-    return "{:.3f}".format(seconds)
+    return "{:.3f} s".format(seconds)
 
 
 XSD_NAMESPACE = "http://www.w3.org/2001/XMLSchema"
@@ -307,14 +307,14 @@ def discover_streams(config, auth_client):
             LOGGER.error(
                 'Failed to download XSD for report "%s" '
                 '(configured url: %s, requested url: %s). '
-                'HTTP status: %s. Time to response: %s s. '
+                'HTTP status: %s. Time to response: %s. '
                 'Server message: %s. Response headers: %s',
                 report_name, report_url, requested_url, status_code, elapsed_s,
                 response_text or "(no response body)",
                 _diagnostic_response_headers(e.response),
             )
             failed_reports.append(
-                'Report "{name}" (url: {url}) - [schema download] HTTP {status}: {msg} (response after {elapsed}s)'.format(
+                'Report "{name}" (url: {url}) - [schema download] HTTP {status}: {msg} (response time: {elapsed})'.format(
                     name=report_name,
                     url=requested_url,
                     status=status_code,
@@ -360,14 +360,14 @@ def discover_streams(config, auth_client):
             LOGGER.error(
                 'Failed to fetch report data for "%s" '
                 '(configured url: %s, requested url: %s). '
-                'HTTP status: %s. Time to response: %s s. '
+                'HTTP status: %s. Time to response: %s. '
                 'Server message: %s. Response headers: %s',
                 report_name, report_url, requested_url, status_code, elapsed_s,
                 response_text or "(no response body)",
                 _diagnostic_response_headers(e.response),
             )
             failed_reports.append(
-                'Report "{name}" (url: {url}) - [data fetch] HTTP {status}: {msg} (response after {elapsed}s)'.format(
+                'Report "{name}" (url: {url}) - [data fetch] HTTP {status}: {msg} (response time: {elapsed})'.format(
                     name=report_name,
                     url=requested_url,
                     status=status_code,

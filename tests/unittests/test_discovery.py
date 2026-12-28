@@ -920,9 +920,10 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
         with patch("tap_workday_raas.discover.download_xsd",
                    side_effect=requests.exceptions.HTTPError()), \
              patch("tap_workday_raas.discover.LOGGER.error") as mock_log:
-            with self.assertRaises(Exception):
+            with self.assertRaises(Exception) as ctx:
                 discover.discover_streams(config, _make_auth_client())
         self.assertEqual(mock_log.call_args.args[-1], {})
+        self.assertIn("(response time: unknown)", str(ctx.exception))
 
     def test_http_error_uses_requested_url_and_elapsed_time(self):
         config = self._config([
@@ -954,7 +955,7 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
 
         error_msg = str(ctx.exception)
         self.assertIn("http://fake/report?format=json", error_msg)
-        self.assertIn("response after 892.000s", error_msg)
+        self.assertIn("response time: 892.000 s", error_msg)
 
     @patch("tap_workday_raas.discover.enrich_schema_from_data")
     @patch("tap_workday_raas.discover.download_xsd")
