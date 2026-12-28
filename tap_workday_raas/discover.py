@@ -12,7 +12,7 @@ from tap_workday_raas.schema_utils import infer_schema_from_value
 LOGGER = singer.get_logger()
 
 _DIAGNOSTIC_RESPONSE_HEADERS = frozenset({
-    "content-type", "date", "retry-after", "traceparent",
+    "content-type", "date", "retry-after", "traceparent", "wd-stat-request-id",
     "x-amzn-requestid", "x-correlation-id", "x-request-id",
 })
 

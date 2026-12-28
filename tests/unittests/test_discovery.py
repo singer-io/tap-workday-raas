@@ -889,6 +889,7 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
                     "X-Request-ID": "request-123\r\nnext",
                     "X-Correlation-ID": "x" * 300,
                     "Retry-After": "30",
+                    "WD-Stat-Request-ID": "wd-456",
                     "Set-Cookie": "secret-cookie",
                     "Authorization": "secret-authorization",
                 })
@@ -905,6 +906,7 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
                 self.assertIn("406", logged)
                 self.assertIn("'x-request-id': 'request-123  next'", logged)
                 self.assertIn("'retry-after': '30'", logged)
+                self.assertIn("'wd-stat-request-id': 'wd-456'", logged)
                 self.assertEqual(mock_log.call_args.args[-1]["x-correlation-id"], "x" * 256 + "... [truncated]")
                 self.assertNotIn("secret-cookie", logged)
                 self.assertNotIn("secret-authorization", logged)
