@@ -1,5 +1,6 @@
 import time
 import unittest
+from datetime import timedelta
 from unittest.mock import patch, MagicMock
 from xml.etree import ElementTree
 import requests
@@ -888,6 +889,8 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
                     "X-Request-ID": "request-123\r\nnext",
                     "X-Correlation-ID": "x" * 300,
                     "Retry-After": "30",
+                    "WD-Stat-Request-ID": "wd-456",
+                    "X-WD-GID": "GID|789",
                     "Set-Cookie": "secret-cookie",
                     "Authorization": "secret-authorization",
                 })
@@ -904,6 +907,8 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
                 self.assertIn("406", logged)
                 self.assertIn("'x-request-id': 'request-123  next'", logged)
                 self.assertIn("'retry-after': '30'", logged)
+                self.assertIn("'wd-stat-request-id': 'wd-456'", logged)
+                self.assertIn("'x-wd-gid': 'GID|789'", logged)
                 self.assertEqual(mock_log.call_args.args[-1]["x-correlation-id"], "x" * 256 + "... [truncated]")
                 self.assertNotIn("secret-cookie", logged)
                 self.assertNotIn("secret-authorization", logged)
@@ -915,9 +920,42 @@ class TestDiscoverStreamsErrorHandling(unittest.TestCase):
         with patch("tap_workday_raas.discover.download_xsd",
                    side_effect=requests.exceptions.HTTPError()), \
              patch("tap_workday_raas.discover.LOGGER.error") as mock_log:
-            with self.assertRaises(Exception):
+            with self.assertRaises(Exception) as ctx:
                 discover.discover_streams(config, _make_auth_client())
         self.assertEqual(mock_log.call_args.args[-1], {})
+        self.assertIn("(response time: unknown)", str(ctx.exception))
+
+    def test_http_error_uses_requested_url_and_elapsed_time(self):
+        config = self._config([
+            {
+                "report_url": "http://fake/report?format=csv",
+                "report_name": "report_1",
+            }
+        ])
+
+        response = requests.Response()
+        response.status_code = 406
+        response._content = b""
+        response.url = "http://fake/report?format=json"
+        response.elapsed = timedelta(minutes=14, seconds=52)
+
+        with patch("tap_workday_raas.discover.download_xsd", return_value=xsd), \
+             patch(
+                 "tap_workday_raas.discover.enrich_schema_from_data",
+                 side_effect=requests.exceptions.HTTPError(response=response),
+             ), \
+             patch("tap_workday_raas.discover.LOGGER.error") as mock_log:
+            with self.assertRaises(Exception) as ctx:
+                discover.discover_streams(config, _make_auth_client())
+
+        logged_message = mock_log.call_args.args[0] % tuple(mock_log.call_args.args[1:])
+        self.assertIn("configured url: http://fake/report?format=csv", logged_message)
+        self.assertIn("requested url: http://fake/report?format=json", logged_message)
+        self.assertIn("Time to response: 892.000 s", logged_message)
+
+        error_msg = str(ctx.exception)
+        self.assertIn("http://fake/report?format=json", error_msg)
+        self.assertIn("response time: 892.000 s", error_msg)
 
     @patch("tap_workday_raas.discover.enrich_schema_from_data")
     @patch("tap_workday_raas.discover.download_xsd")

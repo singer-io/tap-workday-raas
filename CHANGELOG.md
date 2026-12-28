@@ -1,5 +1,8 @@
 # Changelog
 
+## 2.2.3
+  * Log the requested report URL, time to response and Workday request IDs for HTTP errors during discovery. [#50](https://github.com/singer-io/tap-workday-raas/pull/50)
+
 ## 2.2.2
   * Fixes deselected and unsupported fields being added back to records as null. Only selected fields missing from a Workday row are now emitted as null. [#48](https://github.com/singer-io/tap-workday-raas/pull/48)
 
